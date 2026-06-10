@@ -1,8 +1,15 @@
+import base64
+import io
 import json
 import sys
+
+import matplotlib
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
 import numpy as np
 
-from valve_spring_calculator import generate_cam_data
+from valve_spring_calculator import generate_cam_data, CAM_TYPES
 
 
 def to_float(value, default):
@@ -16,6 +23,100 @@ def to_string(value, default):
     if value is None:
         return default
     return str(value)
+
+
+def make_plot_image(data, cam_type):
+    degrees = data["degrees"]
+
+    fig, axs = plt.subplots(
+        3,
+        1,
+        figsize=(14, 11),
+        sharex=True,
+        gridspec_kw={"height_ratios": [2, 1, 1]},
+    )
+
+    axs[0].plot(degrees, data["intake_lift"], label="Intake Valve Lift")
+    axs[0].plot(degrees, data["exhaust_lift"], label="Exhaust Valve Lift")
+
+    axs[0].axvline(
+        data["intake_center_720"],
+        linestyle=":",
+        linewidth=1.2,
+        label="Intake Centerline",
+    )
+
+    axs[0].axvline(
+        data["exhaust_center_720"],
+        linestyle=":",
+        linewidth=1.2,
+        label="Exhaust Centerline",
+    )
+
+    axs[0].set_title(f"Valve Lift Profile - {CAM_TYPES[cam_type]['name']}")
+    axs[0].set_ylabel("Valve Lift, inches")
+    axs[0].set_ylim(bottom=0)
+    axs[0].grid(True)
+    axs[0].legend()
+
+    axs[1].plot(degrees, data["intake_accel"], label="Intake Acceleration")
+    axs[1].plot(degrees, data["exhaust_accel"], label="Exhaust Acceleration")
+
+    axs[1].axhline(0, linewidth=0.8)
+    axs[1].set_title(f"Valve Acceleration at {data['max_rpm']:.0f} RPM")
+    axs[1].set_ylabel("Acceleration, in/s²")
+    axs[1].grid(True)
+    axs[1].legend()
+
+    axs[2].plot(
+        degrees,
+        data["intake_required_force"],
+        label="Intake Required Force",
+    )
+
+    axs[2].plot(
+        degrees,
+        data["exhaust_required_force"],
+        label="Exhaust Required Force",
+    )
+
+    axs[2].plot(
+        degrees,
+        data["intake_spring_force"],
+        linestyle="--",
+        label="Intake Spring Force",
+    )
+
+    axs[2].plot(
+        degrees,
+        data["exhaust_spring_force"],
+        linestyle="--",
+        label="Exhaust Spring Force",
+    )
+
+    axs[2].set_title("Required Force vs Spring Force")
+    axs[2].set_xlabel("Crankshaft Degrees")
+    axs[2].set_ylabel("Force, lbf")
+    axs[2].set_ylim(bottom=0)
+    axs[2].grid(True)
+    axs[2].legend()
+
+    for ax in axs:
+        for x in [0, 180, 360, 540, 720]:
+            ax.axvline(x, linestyle="--", linewidth=0.8)
+
+        ax.set_xlim(0, 720)
+
+    plt.tight_layout()
+
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="png", dpi=130)
+    plt.close(fig)
+
+    buffer.seek(0)
+    encoded = base64.b64encode(buffer.read()).decode("utf-8")
+
+    return f"data:image/png;base64,{encoded}"
 
 
 def main():
@@ -36,6 +137,9 @@ def main():
             exhaust_moving_mass_g=to_float(payload.get("exhaust_moving_mass_g"), 150),
             safety_factor=to_float(payload.get("safety_factor"), 1.5),
         )
+
+        cam_type = to_string(payload.get("cam_type"), "hyd_flat")
+        plot_image = make_plot_image(data, cam_type)
 
         # Downsample graph points so the website does not receive thousands of points.
         step = max(1, len(data["degrees"]) // 300)
@@ -81,6 +185,7 @@ def main():
                 "average_spring_force_lbf": float(data["best_spring"]["average_force_lbf"]),
             },
             "points": points,
+            "plot_image": plot_image,
         }
 
         print(json.dumps(result))

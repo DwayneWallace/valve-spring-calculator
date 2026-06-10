@@ -157,7 +157,7 @@ def generate_cam_data(
     intake_moving_mass_g=150,
     exhaust_moving_mass_g=150,
     safety_factor=1.5,
-    resolution=0.25,
+    resolution=0.75,
 ):
     degrees = np.arange(0, 720 + resolution, resolution)
 
@@ -220,9 +220,11 @@ def generate_cam_data(
         intake_required_force=intake_required_force,
         exhaust_required_force=exhaust_required_force,
         min_seat_pressure=80,
-        max_seat_pressure=1400,
-        min_rate=250,
-        max_rate=4500,
+        max_seat_pressure=500,
+        min_rate=100,
+        max_rate=2000,
+        seat_step=5,
+        rate_step=5,
         safety_margin_lbf=5,
     )
 
@@ -306,79 +308,113 @@ def calculate_spring_force(lift_curve, seat_pressure_lbf, spring_rate_lbf_per_in
 
     return seat_pressure_lbf + spring_rate_lbf_per_in * lift_curve
 
+def round_up_to_step(value, step):
+    return np.ceil(value / step) * step
+
+
 def find_best_spring(
     intake_lift_curve,
     exhaust_lift_curve,
     intake_required_force,
     exhaust_required_force,
-    min_seat_pressure=60,
-    max_seat_pressure=300,
+    min_seat_pressure=80,
+    max_seat_pressure=500,
     min_rate=100,
-    max_rate=1000,
-    seat_step=1,
-    rate_step=1,
+    max_rate=2000,
+    seat_step=5,
+    rate_step=5,
     safety_margin_lbf=5,
+    min_lift_for_rate_calc=0.001,
 ):
     """
-    Finds the most efficient linear spring.
+    Finds the most efficient linear spring much faster than brute force.
 
-    The selected spring must keep spring force above the required force
-    for both intake and exhaust.
+    Instead of trying every seat pressure and every spring rate, this function
+    loops through seat pressures only. For each seat pressure, it calculates
+    the minimum spring rate required to keep spring force above the required
+    force curve.
+
+    Required condition:
+        seat pressure + spring rate * lift >= required force + safety margin
+
+    Solved for spring rate:
+        spring rate >= (required force + safety margin - seat pressure) / lift
     """
 
     best = None
 
-    seat_values = np.arange(min_seat_pressure, max_seat_pressure + seat_step, seat_step)
-    rate_values = np.arange(min_rate, max_rate + rate_step, rate_step)
+    seat_values = np.arange(
+        min_seat_pressure,
+        max_seat_pressure + seat_step,
+        seat_step,
+    )
+
+    # Combine intake and exhaust into one requirement set
+    lift_all = np.concatenate([intake_lift_curve, exhaust_lift_curve])
+    required_all = np.concatenate([intake_required_force, exhaust_required_force])
+
+    # Do not divide by zero or near-zero lift
+    active = lift_all > min_lift_for_rate_calc
+
+    active_lift = lift_all[active]
+    active_required = required_all[active] + safety_margin_lbf
 
     for seat_pressure in seat_values:
-        for spring_rate in rate_values:
+        required_rate_at_each_point = (active_required - seat_pressure) / active_lift
 
-            intake_spring_force = calculate_spring_force(
-                lift_curve=intake_lift_curve,
-                seat_pressure_lbf=seat_pressure,
-                spring_rate_lbf_per_in=spring_rate,
-            )
+        needed_rate = np.max(required_rate_at_each_point)
+        needed_rate = max(needed_rate, min_rate)
 
-            exhaust_spring_force = calculate_spring_force(
-                lift_curve=exhaust_lift_curve,
-                seat_pressure_lbf=seat_pressure,
-                spring_rate_lbf_per_in=spring_rate,
-            )
+        spring_rate = round_up_to_step(needed_rate, rate_step)
 
-            intake_ok = np.all(
-                intake_spring_force >= intake_required_force + safety_margin_lbf
-            )
+        if spring_rate > max_rate:
+            continue
 
-            exhaust_ok = np.all(
-                exhaust_spring_force >= exhaust_required_force + safety_margin_lbf
-            )
+        intake_spring_force = calculate_spring_force(
+            lift_curve=intake_lift_curve,
+            seat_pressure_lbf=seat_pressure,
+            spring_rate_lbf_per_in=spring_rate,
+        )
 
-            if not intake_ok or not exhaust_ok:
-                continue
+        exhaust_spring_force = calculate_spring_force(
+            lift_curve=exhaust_lift_curve,
+            seat_pressure_lbf=seat_pressure,
+            spring_rate_lbf_per_in=spring_rate,
+        )
 
-            intake_open_pressure = seat_pressure + spring_rate * np.max(intake_lift_curve)
-            exhaust_open_pressure = seat_pressure + spring_rate * np.max(exhaust_lift_curve)
+        intake_ok = np.all(
+            intake_spring_force >= intake_required_force + safety_margin_lbf
+        )
 
-            average_intake_force = np.mean(intake_spring_force[intake_lift_curve > 0])
-            average_exhaust_force = np.mean(exhaust_spring_force[exhaust_lift_curve > 0])
-            average_force = (average_intake_force + average_exhaust_force) / 2
+        exhaust_ok = np.all(
+            exhaust_spring_force >= exhaust_required_force + safety_margin_lbf
+        )
 
-            candidate = {
-                "seat_pressure_lbf": seat_pressure,
-                "spring_rate_lbf_per_in": spring_rate,
-                "intake_open_pressure_lbf": intake_open_pressure,
-                "exhaust_open_pressure_lbf": exhaust_open_pressure,
-                "max_open_pressure_lbf": max(
-                    intake_open_pressure,
-                    exhaust_open_pressure,
-                ),
-                "average_force_lbf": average_force,
-                "score": average_force,
-            }
+        if not intake_ok or not exhaust_ok:
+            continue
 
-            if best is None or candidate["score"] < best["score"]:
-                best = candidate
+        intake_open_pressure = seat_pressure + spring_rate * np.max(intake_lift_curve)
+        exhaust_open_pressure = seat_pressure + spring_rate * np.max(exhaust_lift_curve)
+
+        average_intake_force = np.mean(intake_spring_force[intake_lift_curve > 0])
+        average_exhaust_force = np.mean(exhaust_spring_force[exhaust_lift_curve > 0])
+        average_force = (average_intake_force + average_exhaust_force) / 2
+
+        candidate = {
+            "seat_pressure_lbf": seat_pressure,
+            "spring_rate_lbf_per_in": spring_rate,
+            "intake_open_pressure_lbf": intake_open_pressure,
+            "exhaust_open_pressure_lbf": exhaust_open_pressure,
+            "max_open_pressure_lbf": max(
+                intake_open_pressure,
+                exhaust_open_pressure,
+            ),
+            "average_force_lbf": average_force,
+            "score": average_force,
+        }
+
+        if best is None or candidate["score"] < best["score"]:
+            best = candidate
 
     return best
 
