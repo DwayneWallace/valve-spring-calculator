@@ -2,7 +2,7 @@
 
 ## Overview
 
-This project is a Python-based valve spring calculator for estimating the spring pressure and spring rate needed to control a valvetrain at a target engine speed.
+This project is a Python-based engineering calculator for estimating the valve spring pressure and spring rate needed to control a valvetrain at a target engine speed.
 
 The calculator takes camshaft and valvetrain inputs such as valve lift, duration, lobe separation angle, intake centerline, RPM, moving mass, and safety factor. It generates intake and exhaust valve lift curves, calculates valve acceleration, estimates the required spring force from valvetrain inertia, and searches for a spring that can control both the intake and exhaust valves.
 
